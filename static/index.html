@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nodespace</title>
+
+  <!-- STYLES: colors and fonts are CSS variables, set once at the top -->
+  <style>
+    :root {
+      --background: #0f1020;
+      --card: #1b1d36;
+      --text: #f2f2f7;
+      --muted: #a0a3c4;
+      --accent: #8b7bff;
+      --danger: #ff6b81;
+      --good: #4cd3a5;
+      --font: system-ui, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--background);
+      color: var(--text);
+      font-family: var(--font);
+    }
+
+    h1 {
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+
+    .muted {
+      color: var(--muted);
+    }
+
+    section {
+      margin-bottom: 32px;
+    }
+
+    input,
+    select {
+      padding: 8px;
+      margin: 4px 4px 4px 0;
+      border-radius: 6px;
+      border: 1px solid var(--muted);
+      background: var(--background);
+      color: var(--text);
+    }
+
+    button {
+      padding: 8px 12px;
+      margin: 4px 4px 4px 0;
+      border: none;
+      border-radius: 6px;
+      background: var(--accent);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    button.danger {
+      background: var(--danger);
+    }
+
+    button.good {
+      background: var(--good);
+      color: var(--background);
+    }
+
+    .acting-bar {
+      background: var(--card);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 24px;
+    }
+
+    .grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--card);
+      border-radius: 12px;
+      padding: 16px;
+      width: 280px;
+    }
+
+    .inactive {
+      opacity: 0.5;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      margin-right: 4px;
+    }
+
+    .badge.admin {
+      background: var(--good);
+      color: var(--background);
+    }
+
+    .badge.archived {
+      background: var(--danger);
+    }
+
+    .connection {
+      font-size: 14px;
+      margin: 4px 0;
+    }
+
+    a {
+      color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+
+  <!-- HEADER -->
+  <h1>Nodespace</h1>
+  <p class="muted">People and the things they make, connected.</p>
+
+  <!-- ACTING AS: fake login. Every change is sent with this user's id. -->
+  <div class="acting-bar">
+    Acting as:
+    <select id="acting-user"></select>
+    <span class="muted">(fake login for now: pick who you are)</span>
+  </div>
+
+  <!-- USERS -->
+  <section>
+    <h2>Users</h2>
+    <form id="create-user-form">
+      <input id="new-handle" placeholder="handle" required>
+      <input id="new-display-name" placeholder="display name" required>
+      <input id="new-email" type="email" placeholder="email" required>
+      <button type="submit">Create user</button>
+    </form>
+    <div id="user-list" class="grid">Loading...</div>
+  </section>
+
+  <!-- NODES -->
+  <section>
+    <h2>Nodes</h2>
+    <form id="create-node-form">
+      <input id="node-title" placeholder="title" required>
+      <select id="node-type"></select>
+      <input id="node-description" placeholder="description">
+      <input id="node-url" placeholder="source URL (optional)">
+      <button type="submit">Create node</button>
+    </form>
+    <label class="muted">
+      <input type="checkbox" id="show-archived"> show archived nodes
+    </label>
+    <div id="node-list" class="grid">Loading...</div>
+  </section>
+
+  <!-- CONNECTIONS: link two nodes with a label -->
+  <section>
+    <h2>Connect two nodes</h2>
+    <form id="create-connection-form">
+      <select id="connect-from"></select>
+      <select id="connect-label"></select>
+      <select id="connect-to"></select>
+      <button type="submit">Connect</button>
+    </form>
+  </section>
+
+  <script>
+    const NODE_TYPES = ['brand', 'game', 'post', 'person', 'event', 'community', 'link'];
+    const LABELS = ['published_by', 'remix_of', 'featured_at', 'part_of'];
+
+    // ---------- HELPERS ----------
+
+    // Who is acting right now (the id picked in the "Acting as" dropdown)
+    function actingUserId() {
+      return Number(document.getElementById('acting-user').value);
+    }
+
+    // Send a change to the API. If it fails, show the API's error message.
+    // Returns true if it worked, false if not.
+    function send(method, url, body) {
+      return fetch(url, {
+        method: method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(function (response) {
+        return response.json().then(function (data) {
+          if (!response.ok) {
+            alert(data.error);
+          }
+          return response.ok;
+        });
+      });
+    }
+
+    // Fill a <select> with options. Each option is [value, text].
+    function fillSelect(selectId, options) {
+      const select = document.getElementById(selectId);
+      const previous = select.value;
+      select.innerHTML = '';
+      for (const option of options) {
+        const element = document.createElement('option');
+        element.value = option[0];
+        element.textContent = option[1];
+        select.appendChild(element);
+      }
+      if (previous) {
+        select.value = previous;
+      }
+    }
+
+    // Make an element with some text (saves repeating 3 lines everywhere)
+    function makeElement(tag, text, className) {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      if (className) {
+        element.className = className;
+      }
+      return element;
+    }
+
+    function refreshAll() {
+      loadUsers();
+      loadNodes();
+    }
+
+    // ---------- USERS ----------
+
+    function loadUsers() {
+      fetch('/api/v1/users')
+        .then(function (response) {
+          return response.json();
+        })
+        .then(function (users) {
+          // Only active users can be picked in "Acting as"
+          const actingOptions = [];
+          for (const user of users) {
+            if (user.is_active) {
+              let text = '@' + user.handle;
+              if (user.is_admin) {
+                text = text + ' (admin)';
+              }
+              actingOptions.push([user.id, text]);
+            }
+          }
+          fillSelect('acting-user', actingOptions);
+
+          const userList = document.getElementById('user-list');
+          userList.innerHTML = '';
+          for (const user of users) {
+            userList.appendChild(makeUserCard(user));
+          }
+        });
+    }
+
+    function makeUserCard(user) {
+      const card = makeElement('div', '', 'card');
+      if (!user.is_active) {
+        card.classList.add('inactive');
+      }
+
+      const name = makeElement('h3', user.display_name);
+      if (user.is_admin) {
+        name.appendChild(document.createTextNode(' '));
+        name.appendChild(makeElement('span', 'admin', 'badge admin'));
+      }
+      card.appendChild(name);
+      card.appendChild(makeElement('p', '@' + user.handle + ' · ' + user.email, 'muted'));
+
+      if (!user.is_active) {
+        card.appendChild(makeElement('p', 'Deactivated', 'muted'));
+        return card;
+      }
+
+      // UPDATE: new display name
+      const nameInput = document.createElement('input');
+      nameInput.placeholder = 'new display name';
+      const saveButton = makeElement('button', 'Save name');
+      saveButton.addEventListener('click', function () {
+        if (nameInput.value === '') {
+          return;
+        }
+        send('PATCH', '/api/v1/users/' + user.id, { display_name: nameInput.value }).then(refreshAll);
+      });
+
+      // DELETE: deactivate (admin or the user themselves)
+      const deactivateButton = makeElement('button', 'Deactivate', 'danger');
+      deactivateButton.addEventListener('click', function () {
+        send('DELETE', '/api/v1/users/' + user.id, { acting_user_id: actingUserId() }).then(refreshAll);
+      });
+
+      card.appendChild(nameInput);
+      card.appendChild(saveButton);
+      card.appendChild(deactivateButton);
+      return card;
+    }
+
+    document.getElementById('create-user-form').addEventListener('submit', function (event) {
+      event.preventDefault(); // stop the page from reloading
+      const newUser = {
+        handle: document.getElementById('new-handle').value,
+        display_name: document.getElementById('new-display-name').value,
+        email: document.getElementById('new-email').value
+      };
+      send('POST', '/api/v1/users', newUser).then(function (worked) {
+        if (worked) {
+          document.getElementById('create-user-form').reset();
+          refreshAll();
+        }
+      });
+    });
+
+    // ---------- NODES ----------
+
+    function loadNodes() {
+      let url = '/api/v1/nodes';
+      if (document.getElementById('show-archived').checked) {
+        url = url + '?include_archived=true';
+      }
+
+      fetch(url)
+        .then(function (response) {
+          return response.json();
+        })
+        .then(function (nodes) {
+          // The connect form can only use nodes that aren't archived
+          const nodeOptions = [];
+          for (const node of nodes) {
+            if (!node.archived) {
+              nodeOptions.push([node.id, node.title]);
+            }
+          }
+          fillSelect('connect-from', nodeOptions);
+          fillSelect('connect-to', nodeOptions);
+
+          const nodeList = document.getElementById('node-list');
+          nodeList.innerHTML = '';
+          if (nodes.length === 0) {
+            nodeList.textContent = 'No nodes yet. Create one above.';
+          }
+          for (const node of nodes) {
+            nodeList.appendChild(makeNodeCard(node));
+          }
+        });
+    }
+
+    function makeNodeCard(node) {
+      const card = makeElement('div', '', 'card');
+      if (node.archived) {
+        card.classList.add('inactive');
+      }
+
+      const badges = document.createElement('div');
+      badges.appendChild(makeElement('span', node.node_type, 'badge'));
+      if (node.archived) {
+        badges.appendChild(makeElement('span', 'archived', 'badge archived'));
+      }
+      card.appendChild(badges);
+
+      card.appendChild(makeElement('h3', node.title));
+      if (node.description) {
+        card.appendChild(makeElement('p', node.description));
+      }
+      if (node.source_url) {
+        const link = makeElement('a', 'from ' + node.source_domain);
+        link.href = node.source_url;
+        link.target = '_blank';
+        card.appendChild(link);
+      }
+      card.appendChild(makeElement('p', 'by @' + node.creator_handle + ' · ' + node.content_origin, 'muted'));
+
+      // Connections list (filled in by loadConnections)
+      const connectionBox = document.createElement('div');
+      card.appendChild(connectionBox);
+      loadConnections(node.id, connectionBox);
+
+      if (node.archived) {
+        // UNDO DELETE: restore
+        const restoreButton = makeElement('button', 'Restore', 'good');
+        restoreButton.addEventListener('click', function () {
+          send('POST', '/api/v1/nodes/' + node.id + '/restore', { acting_user_id: actingUserId() }).then(refreshAll);
+        });
+        card.appendChild(restoreButton);
+        return card;
+      }
+
+      // UPDATE: new title (PUT sends every field, with only the title changed)
+      const titleInput = document.createElement('input');
+      titleInput.placeholder = 'new title';
+      const saveButton = makeElement('button', 'Save title');
+      saveButton.addEventListener('click', function () {
+        if (titleInput.value === '') {
+          return;
+        }
+        const updated = {
+          acting_user_id: actingUserId(),
+          title: titleInput.value,
+          node_type: node.node_type,
+          description: node.description,
+          source_url: node.source_url
+        };
+        send('PUT', '/api/v1/nodes/' + node.id, updated).then(refreshAll);
+      });
+
+      // DELETE: archive (admin or creator)
+      const archiveButton = makeElement('button', 'Delete', 'danger');
+      archiveButton.addEventListener('click', function () {
+        send('DELETE', '/api/v1/nodes/' + node.id, { acting_user_id: actingUserId() }).then(refreshAll);
+      });
+
+      card.appendChild(titleInput);
+      card.appendChild(saveButton);
+      card.appendChild(archiveButton);
+      return card;
+    }
+
+    // Show "→ remix_of Clip [x]" and "← part_of Game" lines inside a node card
+    function loadConnections(nodeId, box) {
+      fetch('/api/v1/nodes/' + nodeId + '/connections')
+        .then(function (response) {
+          return response.json();
+        })
+        .then(function (connections) {
+          for (const connection of connections.outgoing) {
+            const line = makeElement('div', '→ ' + connection.label + ' ' + connection.node_title + ' ', 'connection');
+            const removeButton = makeElement('button', '×', 'danger');
+            removeButton.addEventListener('click', function () {
+              send('DELETE', '/api/v1/connections/' + connection.id, { acting_user_id: actingUserId() }).then(refreshAll);
+            });
+            line.appendChild(removeButton);
+            box.appendChild(line);
+          }
+          for (const connection of connections.incoming) {
+            box.appendChild(makeElement('div', '← ' + connection.node_title + ' is ' + connection.label + ' this', 'connection muted'));
+          }
+        });
+    }
+
+    document.getElementById('create-node-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      const newNode = {
+        acting_user_id: actingUserId(),
+        title: document.getElementById('node-title').value,
+        node_type: document.getElementById('node-type').value,
+        description: document.getElementById('node-description').value,
+        source_url: document.getElementById('node-url').value
+      };
+      send('POST', '/api/v1/nodes', newNode).then(function (worked) {
+        if (worked) {
+          document.getElementById('create-node-form').reset();
+          refreshAll();
+        }
+      });
+    });
+
+    document.getElementById('show-archived').addEventListener('change', loadNodes);
+
+    // ---------- CONNECTIONS ----------
+
+    document.getElementById('create-connection-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      const fromId = document.getElementById('connect-from').value;
+      const newConnection = {
+        acting_user_id: actingUserId(),
+        to_node_id: Number(document.getElementById('connect-to').value),
+        label: document.getElementById('connect-label').value
+      };
+      send('POST', '/api/v1/nodes/' + fromId + '/connections', newConnection).then(refreshAll);
+    });
+
+    // ---------- START ----------
+
+    const typeOptions = [];
+    for (const type of NODE_TYPES) {
+      typeOptions.push([type, type]);
+    }
+    fillSelect('node-type', typeOptions);
+
+    const labelOptions = [];
+    for (const label of LABELS) {
+      labelOptions.push([label, label]);
+    }
+    fillSelect('connect-label', labelOptions);
+
+    refreshAll();
+  </script>
+
+</body>
+</html>
